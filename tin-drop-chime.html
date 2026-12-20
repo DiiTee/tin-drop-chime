@@ -366,6 +366,11 @@
     let env = 0;             // smoothed recent mic level, used to spot genuine new clinks
     let lastEnvT = 0;
     let lastUiT = 0;
+    let lastPlayWall = -1e9; // when we last played a sound (wall clock)
+    let echoSwallowed = false;
+    let echoHoldUntil = 0;   // brief hold while the smoothed level catches up with a late echo
+    let quietSince = 0;
+    let spikeFires = 0;
     let keepAliveAudio = null;
     let keepAliveUrl = null;
     let wakeLock = null;
@@ -469,7 +474,10 @@
     function playRewardSound(type) {
       ensureAudioContext();
       const now = audioCtx.currentTime;
-      mutedUntil = audioCtx.currentTime + 0.35; // just the strike; the tail is handled by level comparison
+      // Phones hear their own speaker a few hundred ms late, so ignore the mic well past the strike
+      mutedUntil = audioCtx.currentTime + 1.0;
+      lastPlayWall = performance.now();
+      echoSwallowed = false;
       const out = outBus;
 
       // One ringing partial: instant attack, exponential decay
@@ -670,10 +678,29 @@
       }
 
       const selfActive = selfLevel() > 2;
+
+      // Count how long our own sound has been fully silent; a fresh quiet period resets the safety cap
+      if (selfActive) quietSince = 0;
+      else if (!quietSince) quietSince = t;
+      else if (t - quietSince > 500) spikeFires = 0;
+
       let fire = false;
-      if (percent >= threshold && !isMuted()) {
-        if (!selfActive) fire = true;
-        else if (percent > env * 2 + 8) fire = true;
+      if (percent >= threshold && !isMuted() && t >= echoHoldUntil) {
+        if (!selfActive) {
+          fire = true;
+        } else if (percent > env * 2 + 8) {
+          // Sudden jump while our own tail is still audible.
+          // Shortly after our ding this is almost certainly our own strike arriving late
+          // at the mic (laggy phones / Bluetooth), so swallow the first one.
+          if (t - lastPlayWall < 1600 && !echoSwallowed) {
+            echoSwallowed = true;
+            echoHoldUntil = t + 400;
+          } else if (spikeFires < 3) {
+            // Hard cap: at most 3 of these per ding-tail, so a loop can never run on.
+            spikeFires++;
+            fire = true;
+          }
+        }
       }
 
       const dt = Math.min(100, t - (lastEnvT || t));
